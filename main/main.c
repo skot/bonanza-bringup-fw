@@ -1433,6 +1433,15 @@ static void print_data_words(const char *prefix, const uint16_t *words, size_t c
     printf("\n");
 }
 
+static void print_data_rx_bytes(const char *prefix, const uint16_t *bytes, size_t count)
+{
+    printf("%s (%u bytes):", prefix, (unsigned)count);
+    for (size_t i = 0; i < count; i++) {
+        printf(" 0x%02X", (unsigned)(bytes[i] & 0x00FFu));
+    }
+    printf("\n");
+}
+
 static esp_err_t data_write_words_locked(const uint16_t *words, size_t count)
 {
     size_t encoded_len = 0;
@@ -1460,15 +1469,16 @@ static esp_err_t data_write_words_locked(const uint16_t *words, size_t count)
 
 static esp_err_t data_read_words_exact_locked(uint16_t *words, size_t count, uint32_t timeout_ms)
 {
-    if ((count * 2) > sizeof(s_data_encoded_buf)) {
+    // ASIC RX arrives from the RP2040 bridge as one byte per word; the 9th bit is not forwarded.
+    if (count > sizeof(s_data_encoded_buf)) {
         return ESP_ERR_INVALID_SIZE;
     }
 
-    ESP_RETURN_ON_ERROR(uart_read_exact(DATA_UART_PORT, s_data_encoded_buf, count * 2, timeout_ms), TAG, "data response timeout");
-    hexdump_bytes("DATA RX", s_data_encoded_buf, count * 2);
+    ESP_RETURN_ON_ERROR(uart_read_exact(DATA_UART_PORT, s_data_encoded_buf, count, timeout_ms), TAG, "data response timeout");
+    hexdump_bytes("DATA RX", s_data_encoded_buf, count);
 
     for (size_t i = 0; i < count; i++) {
-        words[i] = (uint16_t)s_data_encoded_buf[i * 2] | (((uint16_t)s_data_encoded_buf[i * 2 + 1] & 0x01) << 8);
+        words[i] = (uint16_t)s_data_encoded_buf[i];
     }
 
     return ESP_OK;
@@ -1479,11 +1489,11 @@ static esp_err_t data_read_words_available_locked(uint16_t *words, size_t max_wo
     size_t byte_count = 0;
     int64_t deadline_us = esp_timer_get_time() + ((int64_t)idle_timeout_ms * 1000);
 
-    if ((max_words * 2) > sizeof(s_data_encoded_buf)) {
+    if (max_words > sizeof(s_data_encoded_buf)) {
         return ESP_ERR_INVALID_SIZE;
     }
 
-    while (byte_count < (max_words * 2)) {
+    while (byte_count < max_words) {
         int64_t remaining_us = deadline_us - esp_timer_get_time();
         int chunk;
 
@@ -1496,7 +1506,7 @@ static esp_err_t data_read_words_available_locked(uint16_t *words, size_t max_wo
             timeout_ticks = 1;
         }
 
-        chunk = uart_read_bytes(DATA_UART_PORT, &s_data_encoded_buf[byte_count], (max_words * 2) - byte_count, timeout_ticks);
+        chunk = uart_read_bytes(DATA_UART_PORT, &s_data_encoded_buf[byte_count], max_words - byte_count, timeout_ticks);
         if (chunk < 0) {
             return ESP_FAIL;
         }
@@ -1509,18 +1519,13 @@ static esp_err_t data_read_words_available_locked(uint16_t *words, size_t max_wo
         deadline_us = esp_timer_get_time() + ((int64_t)idle_timeout_ms * 1000);
     }
 
-    if ((byte_count % 2) != 0) {
-        printf("warning: odd response byte count %u, dropping last byte\n", (unsigned)byte_count);
-        byte_count--;
-    }
-
     if (byte_count > 0) {
         hexdump_bytes("DATA RX", s_data_encoded_buf, byte_count);
     }
 
-    *actual_words = byte_count / 2;
+    *actual_words = byte_count;
     for (size_t i = 0; i < *actual_words; i++) {
-        words[i] = (uint16_t)s_data_encoded_buf[i * 2] | (((uint16_t)s_data_encoded_buf[i * 2 + 1] & 0x01) << 8);
+        words[i] = (uint16_t)s_data_encoded_buf[i];
     }
 
     return ESP_OK;
@@ -1563,7 +1568,7 @@ static void cmd_bzm_sendnoop(char *args)
         return;
     }
 
-    print_data_words("BZM RX", s_bzm_rx_words, rx_count);
+    print_data_rx_bytes("BZM RX", s_bzm_rx_words, rx_count);
 }
 
 static void cmd_bzm_readreg(char *args)
@@ -1609,7 +1614,7 @@ static void cmd_bzm_readreg(char *args)
         return;
     }
 
-    print_data_words("BZM RX", s_bzm_rx_words, expected_words);
+    print_data_rx_bytes("BZM RX", s_bzm_rx_words, expected_words);
 }
 
 static void cmd_bzm_writereg(char *args)
@@ -1667,7 +1672,7 @@ static void cmd_bzm_writereg(char *args)
         return;
     }
 
-    print_data_words("BZM RX", s_bzm_rx_words, rx_count);
+    print_data_rx_bytes("BZM RX", s_bzm_rx_words, rx_count);
 }
 
 static void cmd_bzm_temp(char *args)
@@ -2128,8 +2133,8 @@ static void cmd_bzm_addr4(void)
             printf("  no unaddressed ASIC responded; stopping after %u addressed chip(s)\n", (unsigned)addressed);
             break;
         }
-        printf("  unaddressed response ok (%u words)\n", (unsigned)rx_count);
-        print_data_words("  broadcast RX", s_bzm_rx_words, rx_count);
+        printf("  unaddressed response ok (%u bytes)\n", (unsigned)rx_count);
+        print_data_rx_bytes("  broadcast RX", s_bzm_rx_words, rx_count);
 
         printf("  program ASIC_ID -> 0x%02X\n", target_id);
         err = bzm_writereg_locked(BZM_BROADCAST_ASIC_ID, BZM_BROADCAST_ENGINE_ID, BZM_REG_ASIC_ID, id_write, sizeof(id_write));
@@ -2145,7 +2150,7 @@ static void cmd_bzm_addr4(void)
         err = bzm_readreg_locked(target_id, BZM_BROADCAST_ENGINE_ID, BZM_REG_ASIC_ID, 4, &rx_count, 500);
         if (err == ESP_OK) {
             readback_ok = bzm_parse_asic_id_readback(rx_count, target_id, &reported_id, &chain_enabled);
-            print_data_words("  readback RX", s_bzm_rx_words, rx_count);
+            print_data_rx_bytes("  readback RX", s_bzm_rx_words, rx_count);
             printf("  readback ASIC_ID=0x%02X chain_enable=%u %s\n",
                    reported_id,
                    chain_enabled ? 1 : 0,
@@ -2158,8 +2163,8 @@ static void cmd_bzm_addr4(void)
         err = bzm_sendnoop_locked(target_id, &rx_count, 150);
         if (err == ESP_OK && rx_count > 0) {
             noop_ok = true;
-            printf("  addressed response ok (%u words)\n", (unsigned)rx_count);
-            print_data_words("  addressed RX", s_bzm_rx_words, rx_count);
+            printf("  addressed response ok (%u bytes)\n", (unsigned)rx_count);
+            print_data_rx_bytes("  addressed RX", s_bzm_rx_words, rx_count);
         } else if (err == ESP_OK) {
             printf("  no NOOP response from 0x%02X\n", target_id);
         } else {
@@ -2220,8 +2225,8 @@ static void cmd_bzm_probeall(void)
         }
 
         responders++;
-        printf("  response ok (%u words)\n", (unsigned)rx_count);
-        print_data_words("  RX", s_bzm_rx_words, rx_count);
+        printf("  response ok (%u bytes)\n", (unsigned)rx_count);
+        print_data_rx_bytes("  RX", s_bzm_rx_words, rx_count);
     }
 
     xSemaphoreGive(s_data_uart_mutex);
@@ -2274,14 +2279,11 @@ static void data_rx_task(void *arg)
         if (len > 0) {
             hexdump_bytes("DATA RX", buf, (size_t)len);
 
-            if ((len % 2) == 0) {
-                printf("decoded 9-bit words:");
-                for (int i = 0; i < len; i += 2) {
-                    uint16_t word = (uint16_t)buf[i] | (((uint16_t)buf[i + 1] & 0x01) << 8);
-                    printf(" 0x%03X", word);
-                }
-                printf("\n");
+            printf("decoded RX bytes:");
+            for (int i = 0; i < len; i++) {
+                printf(" 0x%02X", buf[i]);
             }
+            printf("\n");
         }
     }
 }

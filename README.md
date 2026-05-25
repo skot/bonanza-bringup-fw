@@ -148,7 +148,7 @@ Type commands into the ESP-IDF monitor:
 - `raw 55 01 aa 00`
 - `flush`
 
-`pattern` sends a small set of 9-bit test words over the data UART using the Bonanza byte-pair encoding.
+`pattern` sends a small set of 9-bit test words over the data UART using the Bonanza byte-pair encoding. RX from the ASIC path is forwarded back as single bytes, with the 9th data/address bit dropped by the RP2040 bridge.
 
 ## Bring-Up Areas
 
@@ -220,7 +220,7 @@ Examples:
 - `BZM_addr4`
 - `BZM_probeall`
 
-These commands send the same 9-bit word sequences as the Python `bzm2.py` helpers and print the returned 9-bit words from the ASIC path.
+These commands send the same 9-bit word sequences as the Python `bzm2.py` helpers and print the returned bytes from the ASIC path.
 
 `BZM_temp` temporarily enables the on-die thermal sensor described in datasheet section 9, waits for the SAR conversion, reads register `0x32`, converts the returned temp code to Celsius, and restores the previous sensor configuration. On Bonanza, the optional `thermal_div` defaults to `0x08`, which matches the confirmed `50 MHz` ASIC reference clock.
 
